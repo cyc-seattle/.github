@@ -148,12 +148,13 @@ jobs:
 | `environment` | Required. The GitHub environment the job runs in, for example `prod`           |
 | `task`        | Required. `preview` or `deploy`. The job fails on any other value              |
 | `projects`    | The Pulumi projects to run on, separated by spaces. Defaults to empty, for all |
+| `concurrency` | The name deploys queue under. Defaults to empty, for the environment's name    |
 
 The task gets `projects` as `DEPLOY_PROJECTS`. The caller's tasks pick what to run from it, and treat an empty value as their full list.
 
 The caller must grant `id-token: write` and `contents: read`. The job passes the run's `GITHUB_TOKEN` to every step, so Pulumi's plugin downloads from GitHub releases are authenticated and avoid the anonymous rate limit. It caches `~/.pulumi/plugins` between runs, keyed on `pnpm-lock.yaml` and `mise.lock`. The job uses the environment's own approval rules and branch rules, so a `prod` environment that requires a reviewer pauses the job until someone approves.
 
-The job runs one at a time for each repo and environment, and never cancels one in progress. A third deploy replaces a second that is still waiting. Its check reads `<caller job> / deploy to <environment>`, for example `prod / deploy to prod`.
+The job runs one at a time for each repo and environment, and never cancels one in progress. Two environments that deploy the same stack must share a queue, so give both jobs the same `concurrency`. A third deploy replaces a second that is still waiting. Its check reads `<caller job> / deploy to <environment>`, for example `prod / deploy to prod`.
 
 The environment must hold these variables:
 
@@ -221,6 +222,25 @@ fi
 ```
 
 cyc-seattle/platform's `scripts/each-stack` does this for each project.
+
+### Ask for approval only when a deploy needs it
+
+For `task: preview`, the output `approval` is `'false'` if the preview task says no change needs a maintainer's approval, and `'true'` otherwise. For any other task it is empty. The workflow sets `DEPLOY_APPROVAL_FILE` to the path of an empty file, and the task appends one line for each Pulumi project: `true` if its changes need approval, `false` if not. Only a file of nothing but `false` lines makes `approval` `'false'`, so a task that reports nothing always asks.
+
+Pick the environment from it. `prod` requires a reviewer and `prod-auto` doesn't:
+
+```yaml
+prod:
+  needs: prod-preview
+  if: needs.prod-preview.outputs.changes == 'true'
+  uses: cyc-seattle/.github/.github/workflows/deploy.yml@v5.1.0
+  with:
+    environment: ${{ needs.prod-preview.outputs.approval == 'false' && 'prod-auto' || 'prod' }}
+    concurrency: prod
+    task: deploy
+```
+
+Create both environments before a workflow names them. GitHub makes a missing one itself, with no rules.
 
 ## Update dependencies with Renovate
 

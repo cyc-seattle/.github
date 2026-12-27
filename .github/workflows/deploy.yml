@@ -15,10 +15,19 @@ on:
         description: The Pulumi projects to run the task on, separated by spaces. Empty means the caller's full list.
         type: string
         default: ""
+      concurrency:
+        description: The name deploys queue under, one at a time per repo. Empty means the environment's name.
+        type: string
+        default: ""
     outputs:
       changes:
         description: For `preview`, `true` if the preview shows changes and `false` if not. Empty for any other task.
         value: ${{ jobs.deploy.outputs.changes }}
+      approval:
+        description: >-
+          For `preview`, `false` if the preview task says no change needs a maintainer's approval, and `true`
+          otherwise. Empty for any other task.
+        value: ${{ jobs.deploy.outputs.approval }}
 
 jobs:
   deploy:
@@ -27,10 +36,11 @@ jobs:
     environment: ${{ inputs.environment }}
     outputs:
       changes: ${{ steps.changes.outputs.changes }}
-    # One deploy at a time per repo and environment. Cancelling a Pulumi update halfway leaves a lock behind.
+      approval: ${{ steps.approval.outputs.approval }}
+    # One deploy at a time per repo and environment, or `concurrency` name. Cancelling a Pulumi update halfway leaves a lock behind.
     # The newest replaces any waiting.
     concurrency:
-      group: deploy-${{ github.repository }}-${{ inputs.environment }}
+      group: deploy-${{ github.repository }}-${{ inputs.concurrency || inputs.environment }}
       cancel-in-progress: false
     permissions:
       id-token: write
@@ -73,6 +83,7 @@ jobs:
           TASK: ${{ inputs.task }}
           DEPLOY_PROJECTS: ${{ inputs.projects }}
           DEPLOY_CHANGES_FILE: ${{ runner.temp }}/deploy-changes
+          DEPLOY_APPROVAL_FILE: ${{ runner.temp }}/deploy-approval
       - name: Close the summary fence
         if: always() && steps.task.conclusion != 'skipped'
         run: echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -98,3 +109,16 @@ jobs:
           echo "changes=$changes" | tee -a "$GITHUB_OUTPUT"
         env:
           DEPLOY_CHANGES_FILE: ${{ runner.temp }}/deploy-changes
+      # Only a file of nothing but `false` skips the approval.
+      - name: Read whether the changes need approval
+        id: approval
+        if: inputs.task == 'preview'
+        shell: bash
+        run: |
+          approval=true
+          if [[ -s "$DEPLOY_APPROVAL_FILE" ]] && ! grep -qvx false "$DEPLOY_APPROVAL_FILE"; then
+            approval=false
+          fi
+          echo "approval=$approval" | tee -a "$GITHUB_OUTPUT"
+        env:
+          DEPLOY_APPROVAL_FILE: ${{ runner.temp }}/deploy-approval
